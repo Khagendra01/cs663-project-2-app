@@ -38,6 +38,16 @@ android {
     }
 }
 
+// Global exclusion: the old multiplatform kotlinx-coroutines-core:1.3.4
+// (via concurrent-futures-ktx under CameraX) duplicates
+// kotlinx-coroutines-core-jvm:1.7.3 (via coroutines-android) and fails the
+// build. A per-dependency exclude on camera-core did not remove it from
+// the resolved graph, so exclude it from every configuration. The -jvm
+// artifact is a superset; nothing in the app calls the ktx await() API.
+configurations.all {
+    exclude group: 'org.jetbrains.kotlinx', module: 'kotlinx-coroutines-core'
+}
+
 dependencies {
     // Align kotlin-stdlib-jdk7/jdk8 (pulled in by MediaPipe) with the
     // stdlib that androidx pulls in, or the build fails on duplicates.
