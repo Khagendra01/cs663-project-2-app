@@ -1,7 +1,8 @@
 // CS663 Week 11 Lab — Android Backend Integration to Tuned & Base Models
 // Node.js + Express backend for Google Cloud Run.
 //   POST /api/gemini            — base Gemini model
-//   POST /api/fine-tuned-gemini — fine-tuned Gemini model from the Oct 30 exercise
+//   POST /api/fine-tuned-gemini — fine-tuned Gemini model (Model B v2, tuned on dataset v4,
+//                                 tuning job 2177832170381377536, served since Nov 30, 2026)
 // Alias: POST /api/base-gemini behaves exactly like /api/gemini (guide sample name).
 // Both accept { "prompt": "...", "imageBase64": "...", "mimeType": "image/jpeg" }
 // and return { "text": "..." }. Android client may send "text" instead of "prompt".
@@ -13,7 +14,8 @@
 // Why two Vertex locations: in project cs663-dog-training the base model
 // gemini-3-flash-preview only answers via location "global" (verified Oct 30),
 // while the tuned model only serves via its endpoint in location "us"
-// (endpoint projects/917815040923/locations/us/endpoints/514008491845746688).
+// (endpoint projects/917815040923/locations/us/endpoints/3106533764839243776, the v2 model;
+// the earlier v1 endpoint 514008491845746688 was replaced on Nov 30, 2026).
 // So base and tuned each get their own client with its own location.
 // Mock mode: MOCK_MODE=true returns a stub flagged mock:true. Never for submission.
 
@@ -27,7 +29,7 @@ app.use(express.json({ limit: "12mb" }));
 
 const project = process.env.GOOGLE_CLOUD_PROJECT || "cs663-dog-training";
 const baseModel = process.env.BASE_MODEL || "gemini-3-flash-preview";
-const tunedEndpoint = process.env.TUNED_ENDPOINT || "projects/917815040923/locations/us/endpoints/514008491845746688";
+const tunedEndpoint = process.env.TUNED_ENDPOINT || "projects/917815040923/locations/us/endpoints/3106533764839243776";
 const apiKey = process.env.GEMINI_API_KEY || "";
 const mockMode = process.env.MOCK_MODE === "true";
 

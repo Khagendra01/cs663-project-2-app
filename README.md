@@ -30,7 +30,7 @@ others cannot do.
 |---|---|---|---|---|---|---|---|
 | **C** | EfficientDet-Lite0 (COCO), int8, MediaPipe Tasks | Is a dog in view, and **where**? Without a dog, no frame is judged: an empty room cannot open READY or "hold" a Stay | One upright camera frame | Dog box + score | **On the phone**, every frame (~5 fps cap) | Pretrained, **not** fine-tuned. Accept rule tuned on our clips: COCO "dog" ≥ 0.25, or cat/horse/sheep/cow/bear ≥ 0.30 (EfficientDet often labels real dogs as other four-legged animals) | Dog found → Model A's reading counts. Box → tracked overlay + the crop Model B checks |
 | **A** | MobileNetV3-Small, fine-tuned by us (GitHub A `model-a/`), LiteRT | Posture of the dog **every frame**, fast enough for timing | The whole frame at 224×224, the way it was trained. Judged only on frames where Model C found a dog | sitting / standing / lying_down / walking + softmax confidence | **On the phone**, every frame | Student fine-tuned on dataset v4 (1,000 verified images) | Temporal state machine (smoothing, 0.65 confidence gate, timing rules) → verdict |
-| **B** | Gemini, fine-tuned on Vertex AI (GitHub A `gemini-finetune/`) | (1) **Checks the verdict**: re-reads the 2–3 decisive frames and says VERIFIED / DISPUTED / PARTLY CHECKED / NOT CHECKED; (2) **READY tie-break**: when Model A is unsure for 2 s before a start, B is asked once | One JPEG crop + the dataset prompt | One posture word | **Cloud** (`/api/fine-tuned-gemini` on our Cloud Run service) | Supervised fine-tuning on our labelled posture images | Status line on the verdict card + attempt log |
+| **B** | Gemini, fine-tuned on Vertex AI (GitHub A `gemini-finetune/`) | (1) **Checks the verdict**: re-reads the 2–3 decisive frames and says VERIFIED / DISPUTED / PARTLY CHECKED / NOT CHECKED; (2) **READY tie-break**: when Model A is unsure for 2 s before a start, B is asked once | One JPEG crop + the dataset prompt | One posture word | **Cloud** (`/api/fine-tuned-gemini` on our Cloud Run service) | Supervised fine-tuning on our labelled posture images (v2: dataset v4, tuning job 2177832170381377536, served since Nov 30, 2026) | Status line on the verdict card + attempt log |
 | (base) | Gemini 3 Flash (base) | Coaching text only. It is told the verdict and must **not** re-judge it | Verdict facts + last frame | JSON: evidence summary, coaching tip, caution | Cloud (`/api/gemini`) | none (prompted) | Coaching card; falls back to a built-in tip on error |
 
 Why this split: Model A has no "no dog" class, so it always names one of
@@ -55,8 +55,11 @@ camera ─► Model C (dog? where?) ─► Model A (posture of the frame, conf) 
 - An Android phone with a 64-bit or 32-bit ARM CPU (nearly every phone), Android 7.0 (API 24)
   or newer, a camera, and internet for the Gemini parts. Models C and A run
   offline on the phone.
-- The APK (build it as below; `DogBackendLab.apk` in the repo root is the
-  **old** v1 build and does not contain this version).
+- The APK. It is built from source (see "Build from source" below); there is
+  no published release. The build gives `app-debug.apk`, about 42.6 MB, with
+  both on-device models inside. `DogBackendLab.apk` in the repo root (38,705
+  bytes) is the **old v1 build** from the Week 11 lab: it has no on-device
+  models and is not this app.
 - No accounts or keys: the backend is already deployed.
 
 ### Use it
@@ -74,12 +77,24 @@ camera ─► Model C (dog? where?) ─► Model A (posture of the frame, conf) 
    card shows the verdict, timing, the Model B check, and a coaching tip.
    **Share log** sends the attempt's per-frame CSV + JSON summary.
 6. **Model lab** (button at the bottom) runs one photo through Model C + A
-   on the phone and compares base vs fine-tuned Gemini on it.
+   on the phone, then sends it to the tuned Model B and to the base Gemini 3
+   Flash (`gemini-3-flash-preview`) that the app uses for coaching. That
+   base is not `gemini-3.5-flash`, the model Model B was tuned from, so
+   Model lab is a side-by-side look, not a like-for-like base vs tuned test.
+   The base vs tuned comparison is the offline v4 test in GitHub A
+   (`gemini-finetune/results/v4-eval-2026-11-30/`).
 
 ### Build from source
+You need a JDK 17 to 21 and the Android SDK with **SDK Platform 35**
+(Android 15), installed from Android Studio's SDK Manager. Gradle finds the
+SDK through `ANDROID_HOME` or `android-app/local.properties`. That file is
+gitignored, so a terminal build from a fresh clone fails with "SDK location
+not found" until you either set `ANDROID_HOME` (below) or open `android-app/`
+once in Android Studio, which writes `local.properties` with `sdk.dir=...`.
 ```bash
 cd android-app
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"   # any JDK 17–21
+export ANDROID_HOME="$HOME/Library/Android/sdk"   # macOS default; on Linux usually $HOME/Android/Sdk
 ./gradlew assembleDebug testDebugUnitTest
 ```
 Output: `android-app/app/build/outputs/apk/debug/app-debug.apk`. Gradle 8.7 /
@@ -90,10 +105,15 @@ state machine (`SequenceSessionTest`, 21 tests).
 ### Backend
 Already deployed, nothing to run: Cloud Run service `cs663-gemini-service`,
 `https://cs663-gemini-service-917815040923.us-central1.run.app`
-(`GET /health` → `{"ok": true, "mockMode": false, ...}`). The URL is
-prefilled and editable in the app. To redeploy, `cloud-run-backend/` is a plain
-Node service (`npm start`, listens on `$PORT`); it needs Vertex AI access
-for the GCP project (Application Default Credentials). If the backend is
+(`GET /health` → `{"status":"ok","mockMode":false,"tunedConfigured":true,...}`).
+It runs in project `cs663-dog-training`, region `us-central1`, revision
+`cs663-gemini-service-00003-rms`, and calls Gemini through Vertex AI with the
+service account's Application Default Credentials. The tuned endpoint is
+Model B v2 (`.../endpoints/3106533764839243776`). The URL is prefilled and
+editable in the app. To redeploy, run `cloud-run-backend/deploy.sh`; its
+defaults are the deployed values. Locally it is a plain Node service
+(`npm start`, listens on `$PORT`). Details and the env vars are in
+`cloud-run-backend/README.md`. If the backend is
 started with `MOCK_MODE=true`, the app shows "backend is in MOCK_MODE" instead of
 treating stub replies as Gemini answers.
 
@@ -128,7 +148,7 @@ treating stub replies as Gemini answers.
 - `FrameLog.java` — per-attempt CSV (one row per frame: box, both Model A
   readings, what was fed to the state machine, per-stage latency) + merged
   JSON summary, under `Android/data/com.cs663.dogbackend/files/logs/`.
-- `MainActivity.java` — Model lab (single photo: on-device C + A, base vs tuned Gemini).
+- `MainActivity.java` — Model lab (single photo: on-device C + A, then tuned Model B and the base Gemini 3 Flash used for coaching).
 - `cloud-run-backend/index.js` — `GET /health`, `POST /api/gemini`,
   `POST /api/fine-tuned-gemini`; body `{prompt, imageBase64, mimeType}` →
   `{text}`.
@@ -173,7 +193,9 @@ coaching tip):
 | seq01 (dog standing) | Stand | never started | READY never opened | — | — |
 
 - **What the rows show:**
-  - Model B (tuned Gemini) answered in 2.7–4.8 s per frame.
+  - Model B (tuned Gemini) answered in 2.7–4.8 s per frame. In these Nov 25
+    runs the backend still called the earlier v1 model (dataset v3), before
+    the Nov 30 swap to v2.
   - Base Gemini coaching returned valid JSON every time, in 3.1–8.4 s.
   - Every attempt wrote its CSV + JSON log.
 - **The failure row is real:**
@@ -188,9 +210,24 @@ coaching tip):
 | A | Whole image vs Model C crop, Model A's held-out test split (235 photos) | Whole image **75.3%**, padded crop 68.5% (walking 43/62 vs 17/62) | Model A judges the whole frame; Model C gates it |
 | A | Same, 111 clip frames | Whole image **73.9%**, crop 62.2% | (same) |
 
-Earlier results kept from GitHub A's `TESTING.md` (held-out photos): fine-tuned
-Gemini 88.4% vs base 86.0% (43 images, dataset v3). Model A 74.9% (235
-images, dataset v4).
+**Nov 30 re-check with Model B v2.** The APK built from current `main` was
+installed on the same emulator and run on one replay attempt (seq05, Stay:
+lying down, 5 s): **SUCCESS**, held 5.0 s, Model B (v2 endpoint) VERIFIED 2/2
+at 6.4–6.8 s per frame, coaching tip in 3.2 s. Emulator only.
+
+Offline results on held-out photos (GitHub A). Models A and B v2 are both
+scored on the same 235-image dataset v4 test split. That split is by
+uploader, and 3 of the 235 test images have a cropped copy of the same photo
+in train or validation (pairs listed in GitHub A `METHODOLOGY.md`, Section 2).
+- Model B v2 (deployed): fine-tuned Gemini **210/235 = 89.4%** vs base
+  `gemini-3.5-flash` 207/235 = 88.1%. Per class (tuned): sitting 62/62,
+  standing 48/49, walking 38/62, lying down 62/62. Walking is weak for both,
+  mostly read as standing.
+- Model A: **74.9%** (176/235). The pretrained model (frozen ImageNet
+  backbone, only the new head trained) scored 67.7% (159/235) on the same
+  photos (GitHub A `model-a/pretrained_baseline.md`).
+- Earlier v1 model (dataset v3), before the Nov 30 swap: tuned 88.4% (38/43)
+  vs base 86.0% (37/43) on the 43-image v3 test split.
 
 ---
 
@@ -213,9 +250,14 @@ Stated plainly:
    classes raised recall on our clips from 61% to 96% of frames, but a real
    cat or other pet in view could also be taken as "the dog". The tracker
    keeps following the first animal it locked onto.
-4. **The deployed tuned Gemini is trained on dataset v3 (171 images)**. Model
-   A is trained on v4 (1,000 images). Re-tuning Gemini on v4 is not done.
-5. **Cloud parts need internet** and take ~3–6 s per call. Without a
+4. **Model B is still a single-image tune, not attempt-level.** It was
+   retrained on dataset v4 on Nov 29 (job 2177832170381377536) and has been
+   served since Nov 30, so Models A and B now share the same data. But it is
+   tuned on one photo and one posture word per example, not on whole training
+   attempts (issue #6). Its gain over the base model on the v4 test is small
+   (+3 of 235).
+5. **Cloud parts need internet** and take ~3–7 s per call (Model B v2 took
+   6.4–6.8 s per frame in the Nov 30 emulator run). Without a
    connection, the verdict still works (on-device), and the card says the
    check was NOT CHECKED.
 6. **Debug build only**, not signed for release. `DogBackendLab.apk` in the
@@ -231,7 +273,17 @@ Stated plainly:
 Plan: the app on a real phone with a real dog. It shows a Stay SUCCESS, a
 broken Stay (EARLY_BREAK with its timestamp), the Model B check on the verdict
 card, the coaching tip, and one failure case (dog half out of frame →
-UNCERTAIN), plus Model lab comparing base vs tuned Gemini on one photo.
+UNCERTAIN), plus Model lab showing the tuned Model B next to the base Gemini 3
+Flash used for coaching on one photo.
+
+---
+
+## Team contributions
+
+| Member | Main technical contributions |
+|---|---|
+| Khagendra Khatri | Proposal; dataset collection and licensing v1–v4 (1,000 images, 250 per class, split by uploader); Model B: Gemini fine-tuning (v3 Job A, then v4 job 2177832170381377536) and its evaluation; Model A training (MobileNetV3Small, curves, TFLite export); Model C YOLOv8n study; Cloud Run backend and GCP project, including the Nov 30 swap to the v2 endpoint; first Android app (single-photo comparison, cloud Start Sequence mode, READY gate, JSON feedback contract); video sequence layer: state machine, 6 real-video sequences, 180-scenario Model B corpus; METHODOLOGY, TESTING and JOURNEY docs. |
+| Arnav Verma | On-device three-model app: CameraX pipeline, Model C (EfficientDet-Lite0 via MediaPipe) and Model A (LiteRT) on the phone, Model B verdict check and base-Gemini coaching; time-based `SequenceSession` state machine with 21 JUnit tests; replay mode and the emulator runs; offline detector-recall and crop-vs-whole-frame checks; Python state-machine port to the app rules (42 tests) and the Nov 25 video re-run; report generator (`docs/build_report.py`) and the results report PDF; pretrained-vs-fine-tuned Model A test comparison; Nov 30 close-out doc fixes. |
 
 ---
 
