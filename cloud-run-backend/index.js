@@ -162,7 +162,7 @@ function parseAttemptReply(text) {
   const m = t.match(/verdict(?:\s+is)?[^A-Za-z0-9]{0,6}(SUCCESS|EARLY[_\s]BREAK|UNCERTAIN)/i);
   if (!m) return null;
   const verdict = m[1].toUpperCase().replace(/\s/, "_");
-  const c = t.match(/coaching(?:\s+advice)?[^A-Za-z0-9]{0,6}([^\n]+)/i);
+  const c = t.match(/\b(?:coaching(?:\s+advice)?|advice|tip)[^A-Za-z0-9]{0,6}([^\n]+)/i);
   return { reviewVerdict: verdict, coachingNote: c ? c[1].replace(/^\*+\s*/, "").replace(/\*+$/, "").trim() : "" };
 }
 
