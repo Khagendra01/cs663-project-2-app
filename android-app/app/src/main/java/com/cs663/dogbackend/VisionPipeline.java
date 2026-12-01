@@ -66,6 +66,7 @@ public class VisionPipeline {
         // supplies the crop that Model B checks.
         public PostureClassifier.Result judged;
         public Bitmap cropBitmap;        // for Model B keyframe checks (null unless "detected")
+        public Bitmap frameBitmap;       // the whole frame, for the v3 attempt buffer (caller-owned)
         public long detMs, clsMs, totalMs;
     }
 
@@ -97,6 +98,7 @@ public class VisionPipeline {
         long t0 = SystemClock.elapsedRealtime();
         FrameResult r = new FrameResult();
         r.elapsedMs = clockMs;
+        r.frameBitmap = frame;
         r.frameW = frame.getWidth();
         r.frameH = frame.getHeight();
 

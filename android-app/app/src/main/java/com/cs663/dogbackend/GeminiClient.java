@@ -75,6 +75,71 @@ public class GeminiClient {
         return post("/api/gemini", prompt, toJpegB64(image, 640));
     }
 
+    // Model B v3: whole-attempt review. Sends the ordered attempt frames
+    // (6-15) with the command and postures; the phone's verdict is NOT
+    // sent, so v3 judges independently. The backend builds the exact
+    // training prompt and parses the verdict + coaching note.
+    public AttemptReview reviewAttempt(String command, String startPosture, String targetPosture,
+                                       java.util.List<AttemptFrameBuffer.Frame> frames) {
+        AttemptReview rev = new AttemptReview();
+        long t0 = SystemClock.elapsedRealtime();
+        HttpURLConnection conn = null;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("command", command);
+            payload.put("startPosture", startPosture);
+            payload.put("targetPosture", targetPosture);
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (AttemptFrameBuffer.Frame f : frames) {
+                JSONObject o = new JSONObject();
+                o.put("tMs", f.tMs);
+                o.put("mimeType", "image/jpeg");
+                o.put("imageBase64", Base64.encodeToString(f.jpeg, Base64.NO_WRAP));
+                arr.put(o);
+            }
+            payload.put("frames", arr);
+            conn = (HttpURLConnection) new URL(base + "/api/attempt-review").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(40000);
+            conn.setDoOutput(true);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            String raw = readAll(in);
+            JSONObject json = new JSONObject(raw);
+            if (json.optBoolean("mock", false)) {
+                rev.error = "backend is in MOCK_MODE (stub reply, not Gemini)";
+            } else if (code >= 200 && code < 300 && "OK".equals(json.optString("status"))) {
+                rev.status = "OK";
+                rev.reviewVerdict = json.optString("reviewVerdict", null);
+                rev.coachingNote = json.optString("coachingNote", "");
+                rev.frameCount = json.optInt("frameCount", frames.size());
+                rev.latencyMs = json.optLong("latencyMs", SystemClock.elapsedRealtime() - t0);
+                rev.endpointId = json.optString("endpointId", "");
+                if (rev.reviewVerdict == null) {
+                    rev.status = "UNAVAILABLE";
+                    rev.error = "review reply had no verdict";
+                }
+            } else {
+                rev.error = json.optString("error", "HTTP " + code);
+            }
+        } catch (java.net.UnknownHostException e) {
+            rev.error = "no network (cannot resolve backend)";
+        } catch (java.net.SocketTimeoutException e) {
+            rev.error = "backend timed out";
+        } catch (Exception e) {
+            rev.error = e.getClass().getSimpleName() + ": " + e.getMessage();
+        } finally {
+            if (conn != null) conn.disconnect();
+            if (rev.latencyMs == 0) rev.latencyMs = SystemClock.elapsedRealtime() - t0;
+        }
+        return rev;
+    }
+
     Reply post(String path, String prompt, String imageBase64) {
         Reply reply = new Reply();
         long t0 = SystemClock.elapsedRealtime();

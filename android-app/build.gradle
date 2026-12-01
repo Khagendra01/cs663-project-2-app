@@ -1,5 +1,7 @@
 buildscript {
     repositories {
+        // Offline mirror on the build VM (harmless where it does not exist).
+        maven { url = uri("file:///home/hatch/maven-local") }
         google()
         mavenCentral()
     }
@@ -10,6 +12,7 @@ buildscript {
 
 allprojects {
     repositories {
+        maven { url = uri("file:///home/hatch/maven-local") }
         google()
         mavenCentral()
     }

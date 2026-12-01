@@ -114,7 +114,7 @@ public class SequenceActivity extends ComponentActivity {
     private TextView tvSeqCurrent, tvTimer, tvFps, tvBanner;
     private Spinner spCommand, spStayPosture, spDuration;
     private Button btnStartSeq, btnStopSeq, btnFeedback, btnShareLog;
-    private TextView tvSeqStatus, tvSeqProgress, tvSeqVerdict, tvSeqDetails, tvModelB, tvSeqFeedback;
+    private TextView tvSeqStatus, tvSeqProgress, tvSeqVerdict, tvSeqDetails, tvModelB, tvSeqFeedback, tvAttemptReview;
     private ProgressBar progressSeq;
     private LinearLayout layoutVerdict;
     private EditText etSeqUrl;
@@ -170,6 +170,13 @@ public class SequenceActivity extends ComponentActivity {
     // so a slow reply for an earlier attempt cannot overwrite a newer
     // attempt's card.
     private final AtomicInteger cloudGen = new AtomicInteger();
+
+    // Model B v3 whole-attempt review: frames buffered during the attempt,
+    // reviewed after the verdict. reviewGen mirrors cloudGen's role for
+    // the review card, so a late review cannot land on a newer attempt.
+    private final AttemptFrameBuffer attemptBuffer = new AttemptFrameBuffer();
+    private final AtomicInteger reviewGen = new AtomicInteger();
+    private volatile String runStartPosture;   // posture at START, for the v3 prompt
 
     // Orientation. The activity is locked to portrait, so CameraX's
     // getRotationDegrees() only makes a frame upright relative to the
@@ -245,6 +252,7 @@ public class SequenceActivity extends ComponentActivity {
         tvSeqVerdict = findViewById(R.id.tvSeqVerdict);
         tvSeqDetails = findViewById(R.id.tvSeqDetails);
         tvModelB = findViewById(R.id.tvModelB);
+        tvAttemptReview = findViewById(R.id.tvAttemptReview);
         tvSeqFeedback = findViewById(R.id.tvSeqFeedback);
         progressSeq = findViewById(R.id.progressSeq);
         layoutVerdict = findViewById(R.id.layoutVerdict);
@@ -647,6 +655,13 @@ public class SequenceActivity extends ComponentActivity {
 
         if (session != null && !session.isDecided()) {
             double t = Math.max(0, (r.elapsedMs - runT0Ms) / 1000.0);
+            // Buffer the whole frame for the v3 whole-attempt review
+            // BEFORE feeding, so the frame that decides the verdict is
+            // part of the reviewed attempt.
+            long tMs = (long) (t * 1000);
+            if (r.frameBitmap != null && attemptBuffer.shouldOffer(tMs)) {
+                attemptBuffer.offer(tMs, smallJpegFrame(r.frameBitmap));
+            }
             SequenceSession.Verdict v = session.feed(t, fed, conf, detected);
             frameLatencies.add(r.totalMs);
             // Key frames for Model B only from detected boxes, so Model B
@@ -895,6 +910,7 @@ public class SequenceActivity extends ComponentActivity {
         // Any cloud check still in flight belongs to the previous attempt:
         // it must not fill the card this attempt will show.
         cloudGen.incrementAndGet();
+        reviewGen.incrementAndGet();
         setControlsRunning(true);
         layoutVerdict.setVisibility(View.GONE);
         tvBanner.setVisibility(View.GONE);
@@ -916,6 +932,15 @@ public class SequenceActivity extends ComponentActivity {
             runExtraRotDeg = appliedExtraRotDeg;
             keyframes.clear();
             frameLatencies.clear();
+            attemptBuffer.reset();
+            // The v3 prompt names the posture the attempt started from:
+            // the READY gate's smoothed label when it has one, else the
+            // posture this command requires at the start.
+            String startLabel = readyLastSmoothed;
+            if (startLabel == null || SequenceSession.UNCERTAIN_FRAME.equals(startLabel)) {
+                startLabel = requiredStartingLabel(cmd, STAY_LABELS[selStay]);
+            }
+            runStartPosture = startLabel == null ? "standing" : pretty(startLabel);
             reachedCued = false;
             pipeline.resetTracking();
             try {
@@ -994,6 +1019,95 @@ public class SequenceActivity extends ComponentActivity {
             }
         }
         runCloudChecks(v, decisive, cmd, dur, lg);
+        runAttemptReview(v, cmd, lg);
+    }
+
+    // Model B v3 whole-attempt review: after the phone's verdict, the
+    // buffered attempt frames go to the video-trained Gemini, which
+    // returns its own judgment and a coaching note. Advisory only: the
+    // phone verdict is already final and is never overwritten. Runs on
+    // its own generation so a late reply cannot land on a newer card.
+    private void runAttemptReview(SequenceSession.Verdict v, String cmd, FrameLog lg) {
+        final int gen = reviewGen.incrementAndGet();
+        final List<AttemptFrameBuffer.Frame> frames = attemptBuffer.select(6, 15);
+        final String startPosture = runStartPosture == null ? "standing" : runStartPosture;
+        final boolean supported = "Sit".equals(cmd) || "Down".equals(cmd) || "Stay".equals(cmd);
+        final GeminiClient gc = gemini();
+        String initial;
+        if (!supported) {
+            initial = "NOT CHECKED · Command outside v3 training coverage";
+        } else if (frames.size() < 6) {
+            initial = "NOT CHECKED · Too few sampled frames";
+        } else if (!gc.configured()) {
+            initial = "NOT CHECKED · Offline (backend URL not set)";
+        } else {
+            initial = "REVIEWING ATTEMPT…";
+        }
+        final String initialText = initial;
+        runOnUiThread(() -> {
+            if (gen == reviewGen.get()) tvAttemptReview.setText(initialText);
+        });
+        if (!supported || frames.size() < 6 || !gc.configured()) {
+            logReview(lg, null, initialText, frames.size());
+            return;
+        }
+        boolean queued = netExecute(() -> {
+            AttemptReview rev = gc.reviewAttempt(cmd.toUpperCase(Locale.US), startPosture,
+                    pretty(v.targetLabel), frames);
+            final String text = reviewCardText(v, rev);
+            runOnUiThread(() -> {
+                if (gen == reviewGen.get()) tvAttemptReview.setText(text);
+            });
+            logReview(lg, rev, text, frames.size());
+        });
+        if (!queued) {
+            runOnUiThread(() -> {
+                if (gen == reviewGen.get()) tvAttemptReview.setText("UNAVAILABLE · Review failed (app closing)");
+            });
+        }
+    }
+
+    private String reviewCardText(SequenceSession.Verdict v, AttemptReview rev) {
+        StringBuilder sb = new StringBuilder();
+        if (!rev.ok()) {
+            sb.append("UNAVAILABLE · Review failed");
+            if (rev.error != null) sb.append(" (").append(rev.error).append(")");
+            sb.append("\nThe cloud review is advisory. The phone result is unchanged.");
+            return sb.toString();
+        }
+        String agree = AttemptReview.agreement(v.verdict, rev.reviewVerdict);
+        sb.append(rev.reviewVerdict.replace('_', ' ')).append(" · ").append(agree).append('\n');
+        sb.append(String.format(Locale.US, "Reviewed %d sampled frames (%.1f s)\n",
+                rev.frameCount, rev.latencyMs / 1000.0));
+        if ("DIFFERS FROM PHONE".equals(agree)) {
+            sb.append(String.format(Locale.US,
+                    "Phone: %s. Gemini v3: %s. Review the clip before relying on this result.\n",
+                    v.verdict, rev.reviewVerdict));
+        }
+        if (!rev.coachingNote.isEmpty()) {
+            sb.append("Reviewer coaching: ").append(rev.coachingNote).append('\n');
+        }
+        sb.append("The cloud review is advisory. The phone result is unchanged.");
+        return sb.toString();
+    }
+
+    private void logReview(FrameLog lg, AttemptReview rev, String cardText, int framesSent) {
+        if (lg == null) return;
+        try {
+            JSONObject s = new JSONObject();
+            s.put("attempt_review_card", cardText);
+            s.put("attempt_review_frames_sent", framesSent);
+            if (rev != null) {
+                s.put("attempt_review_status", rev.status);
+                s.put("attempt_review_verdict", rev.reviewVerdict == null ? JSONObject.NULL : rev.reviewVerdict);
+                s.put("attempt_review_note", rev.coachingNote);
+                s.put("attempt_review_latency_ms", rev.latencyMs);
+                s.put("attempt_review_endpoint_id", rev.endpointId);
+                s.put("attempt_review_error", rev.error == null ? JSONObject.NULL : rev.error);
+            }
+            lg.summary(s);
+        } catch (Exception ignored) {
+        }
     }
 
     // [A] The frames that decided the verdict, for Model B to re-check.
@@ -1551,10 +1665,20 @@ public class SequenceActivity extends ComponentActivity {
     }
 
     private static byte[] smallJpeg(Bitmap crop) {
+        return jpegAtMost(crop, KEYFRAME_MAX_SIDE);
+    }
+
+    // Whole frames for the v3 attempt buffer keep more resolution than
+    // the Model B crops: v3 was trained on full video frames.
+    private static byte[] smallJpegFrame(Bitmap frame) {
+        return jpegAtMost(frame, 640);
+    }
+
+    private static byte[] jpegAtMost(Bitmap crop, int maxSide) {
         Bitmap use = crop;
         int m = Math.max(crop.getWidth(), crop.getHeight());
-        if (m > KEYFRAME_MAX_SIDE) {
-            float s = KEYFRAME_MAX_SIDE / (float) m;
+        if (m > maxSide) {
+            float s = maxSide / (float) m;
             use = Bitmap.createScaledBitmap(crop, Math.max(1, Math.round(crop.getWidth() * s)),
                     Math.max(1, Math.round(crop.getHeight() * s)), true);
         }
