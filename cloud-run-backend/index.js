@@ -46,6 +46,12 @@ const baseAI = apiKey
 const baseVia = apiKey ? "developer-api-key" : `vertex-${baseLocation}`;
 const tunedAI = new GoogleGenAI({ vertexai: true, project, location: tunedLocation });
 
+// Model B v3: whole-attempt reviewer (video-trained, Nov 30). Separate endpoint
+// and input contract from v2: 6-15 ordered frames + the exact training prompt.
+const attemptEndpoint = process.env.ATTEMPT_TUNED_ENDPOINT || "projects/917815040923/locations/us/endpoints/4234122521542131712";
+const attemptEnabled = process.env.ATTEMPT_REVIEW_ENABLED !== "false";
+const attemptAI = new GoogleGenAI({ vertexai: true, project, location: locationFromEndpoint(attemptEndpoint) || "us" });
+
 function readInput(req) {
   const body = req.body || {};
   const promptRaw = body.prompt ?? body.text;
@@ -106,6 +112,89 @@ app.post("/api/gemini", handleBase);
 app.post("/api/base-gemini", handleBase);
 app.post("/api/fine-tuned-gemini", handleTuned);
 
+// POST /api/attempt-review — Model B v3 whole-attempt review.
+// Body: { command, startPosture, targetPosture, frames: [{ tMs, imageBase64, mimeType }] }
+// The phone's verdict is NOT sent: v3 judges independently; agreement is
+// computed by the app. Returns { status, reviewVerdict, coachingNote, ... }.
+const ATTEMPT_COMMANDS = new Set(["SIT", "DOWN", "STAY"]);
+const MAX_ATTEMPT_BYTES = 4 * 1024 * 1024;
+
+function readAttempt(req) {
+  const body = req.body || {};
+  const command = String(body.command || "").toUpperCase();
+  if (!ATTEMPT_COMMANDS.has(command)) throw new Error("unsupported command for attempt review");
+  const startPosture = String(body.startPosture || "").trim();
+  const targetPosture = String(body.targetPosture || "").trim();
+  if (!startPosture || !targetPosture) throw new Error("startPosture and targetPosture are required");
+  const frames = body.frames;
+  if (!Array.isArray(frames) || frames.length < 6 || frames.length > 15)
+    throw new Error("frames must contain 6 to 15 entries");
+  let total = 0, prevT = -1;
+  const clean = frames.map((f, i) => {
+    const tMs = Number(f.tMs);
+    if (!Number.isFinite(tMs) || tMs < 0 || tMs < prevT) throw new Error("frame timestamps must be monotonic");
+    prevT = tMs;
+    let b64 = String(f.imageBase64 || "");
+    const dataUri = b64.match(/^data:[^;]+;base64,(.+)$/s);
+    if (dataUri) b64 = dataUri[1];
+    if (!b64) throw new Error(`frame ${i} missing imageBase64`);
+    total += Math.floor(b64.length * 3 / 4);
+    const mimeType = f.mimeType || "image/jpeg";
+    if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) throw new Error("unsupported mimeType");
+    return { tMs, imageBase64: b64, mimeType };
+  });
+  if (total > MAX_ATTEMPT_BYTES) throw new Error("attempt frames exceed 4 MiB");
+  return { command, startPosture, targetPosture, frames: clean };
+}
+
+function attemptPrompt({ command, startPosture, targetPosture }) {
+  // Exact training prompt (attempts-youtube JSONL). Do not improvise a new contract.
+  return "These frames are sampled at 1 frame per second from one dog training attempt, in order. " +
+    `Command: ${command}. Start posture: ${startPosture}. Target posture: ${targetPosture}. ` +
+    "Judge the attempt from the frames. Reply with the verdict (SUCCESS, EARLY_BREAK, or UNCERTAIN), " +
+    "the time the dog reached the target posture in seconds (or 'never'), and one line of coaching advice.";
+}
+
+function parseAttemptReply(text) {
+  const m = String(text || "").match(/Verdict:\s*(SUCCESS|EARLY_BREAK|UNCERTAIN)\b/);
+  if (!m) return null;
+  const c = String(text).match(/Coaching:\s*([^\n]+)/);
+  return { reviewVerdict: m[1], coachingNote: c ? c[1].trim() : "" };
+}
+
+async function handleAttemptReview(req, res) {
+  const t0 = Date.now();
+  try {
+    if (!attemptEnabled) return res.json({ status: "UNAVAILABLE", error: "attempt review disabled", mock: false });
+    const input = readAttempt(req);
+    if (mockMode) return res.json({ status: "OK", reviewVerdict: "UNCERTAIN", coachingNote: "[MOCK] not a model review", frameCount: input.frames.length, latencyMs: 0, modelVersion: "B-v3", mock: true });
+    const parts = input.frames.map(f => ({ inlineData: { mimeType: f.mimeType, data: f.imageBase64 } }));
+    parts.push({ text: attemptPrompt(input) });
+    const call = attemptAI.models.generateContent({ model: attemptEndpoint, contents: [{ role: "user", parts }] });
+    const result = await Promise.race([
+      call,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("attempt review timed out after 30s")), 30000)),
+    ]);
+    const parsed = parseAttemptReply(result.text || "");
+    if (!parsed) return res.json({ status: "UNAVAILABLE", error: "unparseable model reply", frameCount: input.frames.length, latencyMs: Date.now() - t0, modelVersion: "B-v3", mock: false });
+    res.json({
+      status: "OK",
+      reviewVerdict: parsed.reviewVerdict,
+      coachingNote: parsed.coachingNote,
+      frameCount: input.frames.length,
+      latencyMs: Date.now() - t0,
+      modelVersion: "B-v3",
+      endpointId: attemptEndpoint.split("/").pop(),
+      mock: false,
+    });
+  } catch (err) {
+    console.error("attempt-review error", err);
+    res.status(400).json({ status: "UNAVAILABLE", error: err.message || "attempt review failed", mock: false });
+  }
+}
+
+app.post("/api/attempt-review", handleAttemptReview);
+
 app.get("/health", (_req, res) => res.json({
   status: "ok",
   mockMode,
@@ -115,6 +204,8 @@ app.get("/health", (_req, res) => res.json({
   tunedConfigured: Boolean(tunedEndpoint),
   tunedEndpoint: tunedEndpoint ? "set" : "not set",
   tunedLocation,
+  attemptReviewConfigured: attemptEnabled && Boolean(attemptEndpoint),
+  attemptEndpointId: attemptEndpoint ? attemptEndpoint.split("/").pop() : "not set",
 }));
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
