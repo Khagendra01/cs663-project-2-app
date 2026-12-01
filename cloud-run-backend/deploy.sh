@@ -1,12 +1,13 @@
 #!/bin/sh
 # Deploy the CS663 Cloud Run backend.
-# Defaults are the group's real project and tuned endpoint from the Oct 30 exercise.
+# Defaults are the group's real project and the deployed Model B v2 endpoint
+# (tuned on dataset v4, served since Nov 30, 2026).
 # Base Gemini uses Vertex AI + ADC (no AI Studio key / secret needed).
 # Usage: ./deploy.sh   (override with PROJECT_ID=... TUNED_ENDPOINT=... if needed)
 set -eu
 PROJECT_ID="${PROJECT_ID:-cs663-dog-training}"
 REGION="${REGION:-us-central1}"
-TUNED_ENDPOINT="${TUNED_ENDPOINT:-projects/917815040923/locations/us/endpoints/514008491845746688}"
+TUNED_ENDPOINT="${TUNED_ENDPOINT:-projects/917815040923/locations/us/endpoints/3106533764839243776}"
 TUNED_VERTEX_LOCATION="${TUNED_VERTEX_LOCATION:-us}"
 BASE_VERTEX_LOCATION="${BASE_VERTEX_LOCATION:-global}"
 BASE_MODEL="${BASE_MODEL:-gemini-3-flash-preview}"
