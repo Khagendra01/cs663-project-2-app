@@ -162,8 +162,8 @@ function parseAttemptReply(text) {
   const m = t.match(/verdict(?:\s+is)?[^A-Za-z0-9]{0,6}(SUCCESS|EARLY[_\s]BREAK|UNCERTAIN)/i);
   if (!m) return null;
   const verdict = m[1].toUpperCase().replace(/\s/, "_");
-  const c = t.match(/coaching[^A-Za-z0-9]{0,4}([^\n]+)/i);
-  return { reviewVerdict: verdict, coachingNote: c ? c[1].trim().replace(/\*+$/, "") : "" };
+  const c = t.match(/coaching(?:\s+advice)?[^A-Za-z0-9]{0,6}([^\n]+)/i);
+  return { reviewVerdict: verdict, coachingNote: c ? c[1].replace(/^\*+\s*/, "").replace(/\*+$/, "").trim() : "" };
 }
 
 async function handleAttemptReview(req, res) {
@@ -190,6 +190,7 @@ async function handleAttemptReview(req, res) {
       status: "OK",
       reviewVerdict: parsed.reviewVerdict,
       coachingNote: parsed.coachingNote,
+      rawReply: rawText.slice(0, 500),
       frameCount: input.frames.length,
       latencyMs: Date.now() - t0,
       modelVersion: "B-v3",
