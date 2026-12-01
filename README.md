@@ -266,15 +266,17 @@ Stated plainly:
 
 ---
 
-## Section 5 — YouTube live demo
+## Section 5 — YouTube demo
 
-**Demo video:** _link to be added after the recording._
+**Demo video:** <https://youtu.be/-kCnFCE31_k> (narrated, 4 min 34 s)
 
-Plan: the app on a real phone with a real dog. It shows a Stay SUCCESS, a
-broken Stay (EARLY_BREAK with its timestamp), the Model B check on the verdict
-card, the coaching tip, and one failure case (dog half out of frame →
-UNCERTAIN), plus Model lab showing the tuned Model B next to the base Gemini 3
-Flash used for coaching on one photo.
+The real app on the Android emulator, with the live backend. The dog is Nicky
+from the public training video "How to Teach Your Dog SIT and STAY" (Diamond
+Dog Training), cut into attempts and fed to replay mode at 5 fps. It shows
+Model lab on one photo, a Sit SUCCESS, a Sit judged wrongly as EARLY_BREAK
+(the failure example), and Stay SUCCESS while sitting and while lying down,
+each with the Model B check and a coaching tip. A physical-phone run is still
+to come.
 
 ---
 
