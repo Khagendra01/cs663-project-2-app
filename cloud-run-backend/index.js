@@ -177,7 +177,7 @@ async function handleAttemptReview(req, res) {
     const call = attemptAI.models.generateContent({
       model: attemptEndpoint,
       contents: [{ role: "user", parts }],
-      config: { temperature: 0, maxOutputTokens: 512 },
+      config: { temperature: 0, maxOutputTokens: 2048 },
     });
     const result = await Promise.race([
       call,
