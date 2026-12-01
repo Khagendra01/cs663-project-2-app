@@ -156,10 +156,14 @@ function attemptPrompt({ command, startPosture, targetPosture }) {
 }
 
 function parseAttemptReply(text) {
-  const m = String(text || "").match(/Verdict:\s*(SUCCESS|EARLY_BREAK|UNCERTAIN)\b/);
+  const t = String(text || "");
+  // Anchored to the trained "Verdict: X" shape, tolerant of markdown and
+  // spacing variants. Never a free-floating search for a verdict word.
+  const m = t.match(/verdict(?:\s+is)?[^A-Za-z0-9]{0,6}(SUCCESS|EARLY[_\s]BREAK|UNCERTAIN)/i);
   if (!m) return null;
-  const c = String(text).match(/Coaching:\s*([^\n]+)/);
-  return { reviewVerdict: m[1], coachingNote: c ? c[1].trim() : "" };
+  const verdict = m[1].toUpperCase().replace(/\s/, "_");
+  const c = t.match(/coaching[^A-Za-z0-9]{0,4}([^\n]+)/i);
+  return { reviewVerdict: verdict, coachingNote: c ? c[1].trim().replace(/\*+$/, "") : "" };
 }
 
 async function handleAttemptReview(req, res) {
@@ -170,13 +174,18 @@ async function handleAttemptReview(req, res) {
     if (mockMode) return res.json({ status: "OK", reviewVerdict: "UNCERTAIN", coachingNote: "[MOCK] not a model review", frameCount: input.frames.length, latencyMs: 0, modelVersion: "B-v3", mock: true });
     const parts = input.frames.map(f => ({ inlineData: { mimeType: f.mimeType, data: f.imageBase64 } }));
     parts.push({ text: attemptPrompt(input) });
-    const call = attemptAI.models.generateContent({ model: attemptEndpoint, contents: [{ role: "user", parts }] });
+    const call = attemptAI.models.generateContent({
+      model: attemptEndpoint,
+      contents: [{ role: "user", parts }],
+      config: { temperature: 0, maxOutputTokens: 512 },
+    });
     const result = await Promise.race([
       call,
       new Promise((_, reject) => setTimeout(() => reject(new Error("attempt review timed out after 30s")), 30000)),
     ]);
-    const parsed = parseAttemptReply(result.text || "");
-    if (!parsed) return res.json({ status: "UNAVAILABLE", error: "unparseable model reply", frameCount: input.frames.length, latencyMs: Date.now() - t0, modelVersion: "B-v3", mock: false });
+    const rawText = result.text || "";
+    const parsed = parseAttemptReply(rawText);
+    if (!parsed) return res.json({ status: "UNAVAILABLE", error: "unparseable model reply", rawReply: rawText.slice(0, 500), frameCount: input.frames.length, latencyMs: Date.now() - t0, modelVersion: "B-v3", mock: false });
     res.json({
       status: "OK",
       reviewVerdict: parsed.reviewVerdict,
